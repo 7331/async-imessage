@@ -1,0 +1,116 @@
+[project]
+name = "async-imessage"
+version = "0.1.0"
+description = "Send and receive iMessages from Python, with Apple's PQ3 encryption"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.15"
+dependencies = [
+    "cryptography>=51.0.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14",
+    "pydantic-core>=2.50",
+    "pydantic-settings>=2.16",
+    "structlog>=26.1.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/async_imessage"]
+
+[dependency-groups]
+dev = [
+    "anyio>=4.16",
+    "pytest>=9.0",
+    "ruff>=0.17",
+    "ty>=1.5",
+    "uvloop>=0.24.0",
+]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 120
+src = ["src", "tests"]
+
+# Start from ALL; ignores below are intentional project defaults.
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D",       # docstrings: only where they say more than the name
+    "CPY",     # no copyright headers
+    "COM812",  # fights the formatter
+    "EM101", "EM102", "TRY003",  # an error says exactly which byte or field Apple got wrong
+    "TC001", "TC002", "TC003",   # imports stay at the top of the file; Pydantic reads annotations at runtime
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "No Any: parse the value at the boundary instead"
+"typing.cast".msg = "No cast: fix the type, or parse the value at the boundary"
+"typing.TYPE_CHECKING".msg = "No if TYPE_CHECKING blocks: fix the module boundaries and use real runtime imports"
+"os".msg = "Use pathlib, secrets and pydantic-settings"
+"dataclasses".msg = "A value is a frozen pydantic model, never a dataclass"
+"typing.NamedTuple".msg = "Grouped values are frozen pydantic models, not NamedTuple bundles"
+"collections.namedtuple".msg = "Grouped values are frozen pydantic models, not namedtuple bundles"
+"requests".msg = "httpx is the one HTTP client"
+"aiohttp".msg = "httpx is the one HTTP client"
+"http.client".msg = "httpx is the one HTTP client"
+"asyncio.gather".msg = "Use asyncio.TaskGroup: gather does not cancel siblings when one raises"
+"asyncio.wait_for".msg = "Use `async with asyncio.timeout(seconds):`"
+"asyncio.run".msg = "Start the event loop with uvloop.run(...)"
+"asyncio.Runner".msg = "Start the event loop with uvloop.run(...)"
+"asyncio.new_event_loop".msg = "Start the event loop with uvloop.run(...)"
+"asyncio.set_event_loop_policy".msg = "Event-loop policies are deprecated since 3.14; start the loop with uvloop.run(...)"
+"uvloop.install".msg = "Event-loop policies are deprecated since 3.14; start the loop with uvloop.run(...)"
+"asyncio.to_thread".msg = "Run blocking work on its own named executor, not the default one"
+"functools.wraps".msg = "No hand-made decorators: write the wrapped behaviour as a plain call"
+"functools.update_wrapper".msg = "No hand-made decorators: write the wrapped behaviour as a plain call"
+"logging".msg = "Use structlog with an application-owned configuration"
+"json".msg = "JSON goes through pydantic (model_validate_json, model_dump_json, pydantic_core)"
+"unittest.mock.patch".msg = "Hand a fake in through a constructor keyword; nothing is patched"
+"respx".msg = "Fake an HTTP API with an httpx.AsyncBaseTransport"
+"pytest_httpx".msg = "Fake an HTTP API with an httpx.AsyncBaseTransport"
+
+[tool.ruff.lint.per-file-ignores]
+# Apple names fields and files with the words token and secret; the strings are names, not credentials.
+"src/async_imessage/**/constants.py" = ["S105"]
+"src/async_imessage/crypto.py" = [
+    "S303",  # Apple verifies some RSA signatures over SHA-1; the hash is Apple's, not ours to choose
+]
+"scripts/*" = ["INP001"]  # the scripts are not a package
+"tests/*" = [
+    "S101",     # asserts are the point
+    "PLR2004",  # wire bytes and lengths are written as they are
+    "PLR0917",  # pytest passes fixtures positionally
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["async_imessage", "tests"]
+
+[tool.ruff.lint.pylint]
+max-args = 8
+max-positional-args = 1
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+anyio_mode = "auto"
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+missing-type-argument = "error"
+redundant-condition-strict = "error"
+blanket-ignore-comment = "error"
+disjoint-cast = "error"
+missing-override-decorator = "error"
+unused-ignore-comment = "error"
