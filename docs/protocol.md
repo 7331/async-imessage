@@ -1,57 +1,52 @@
 # Protocol
 
-What Apple's services expect, and where the code for each is.
+What Apple's services expect, and where the code for each lives in `async_imessage/`.
 
-## State folder
+## Account state
 
-| File | Contents |
+`RegistrationService.sign_up` returns an `AccountState` (`async_imessage/models.py`) that callers can serialize to JSON:
+
+| Field | Contents |
 | --- | --- |
-| `device.json` | The device Apple knows this folder as |
-| `provisioning.json` | What Apple gave the device to prove itself at the sign-in |
-| `push_identity.json` | The push certificate, its key and the push token |
-| `ngm_identity.json` | The PQ3 keys |
-| `message_identity.json` | The keys for the encryption before PQ3. Apple asks for them; we never use them |
-| `registration.json` | The handle, and the certificate and key of the registered device |
-| `client.json` | Other people's devices, the PQ3 sessions, and the last GUIDs. `client.lock` keeps a second client out |
+| `handle` | Normalized handle (`mailto:...` or `tel:...`) |
+| `device` | Device UUID, client info string, and local user UUID |
+| `provisioning` | GrandSlam provisioning secret, metadata, machine ID, and routing info |
+| `ngm_identity` | PQ3 (Tetra) P-256 and ML-KEM-1024 private keys |
+| `message_identity` | Legacy ECDSA + 1280-bit RSA keys required by `id-register` |
+| `push` | Push certificate, private key, and assigned APNs push token |
+| `ids` | Registered IDS device certificate and RSA private key |
 
-## Sign-up
+## Sign-up (one-time)
 
-1. **Provisioning** (`provisioning/`): `midStartProvisioning` gives a challenge (`spim`). We answer it (`cpim`) at
-   `midFinishProvisioning`, and get the device's secret (`ptm`, `tk`). Every later sign-in request carries a one-time
-   password made from it.
-2. **Sign-in** (`sign_in/`): SRP-6a with 2048 bits and SHA-256, without the user name in `x`, and PBKDF2 over the
-   password (`s2k`, `s2k_fo`). Then the two-factor code, the password again, and `loginDelegates` for the token iMessage
-   registers with.
-3. **Addresses** (`registration/`): `getBag` returns a signed list of addresses. The chain behind the signature must end
-   in one of Apple's roots.
-4. **Account certificate** (`registration/`): `id-authenticate-ds-id` signs our key. The request names the SHA-1 of the
-   user id.
-5. **Validation data** (`validation/`): the 517-byte stamp that says the request comes from a Mac. It takes Apple's
-   `cert-1.0.plist` and one exchange with `initializeValidation`.
-6. **Registration** (`registration/`): `id-register`, signed by the push key, the account's key and your hardware signer.
-   Then we look ourselves up, because Apple can accept a registration and still not list the device.
+1. **Provisioning** (`provisioning/`): `midStartProvisioning` returns a challenge (`spim`). We answer it (`cpim`) at
+   `midFinishProvisioning` and decrypt `ptm` / `tk` to obtain the device secret used to derive `X-Apple-I-MD` OTPs.
+2. **Sign-in** (`sign_in/`): 2048-bit SRP-6a (SHA-256, without the username in `x`) + PBKDF2 (`s2k` / `s2k_fo`),
+   followed by two-factor verification and `loginDelegates` for the `com.apple.private.ids` token.
+3. **Server bag & account cert** (`registration/`): `getBag` returns the `id-authenticate-ds-id` and `id-register` URLs;
+   `id-authenticate-ds-id` signs a CSR for our account key.
+4. **Validation data** (`validation/`): builds the 517-byte Mac validation stamp via `cert-1.0.plist` and
+   `initializeValidation`.
+5. **Registration** (`registration/`): `id-register`, signed by the push key, the account key, and your hardware signer.
 
 ### Hardware signer
 
-The signer answers in JSON. Binary values are base64, and signatures are ECDSA P-256 in DER.
+The signer answers in JSON with base64-encoded DER values (ECDSA P-256 signatures):
 
 | | Command | Server |
 | --- | --- | --- |
 | Certificates | `<command> certs` | `GET <url>/certs` |
-| Signature | `<command> sign <base64 data>` | `POST <url>/sign` with `{"data_b64": "…"}` |
+| Signature | `<command> sign <base64 data>` | `POST <url>/sign` with `{"data_b64": "..."}` |
 
-The first answers `{"leaf_der_b64": "…", "intermediate_der_b64": "…"}`, the second `{"sig_der_b64": "…"}`.
+Responses: `{"leaf_der_b64": "...", "intermediate_der_b64": "..."}` and `{"sig_der_b64": "..."}`.
 
-## Messages
+## Runtime messages
 
-- **Push connection** (`courier/`): TLS with the push certificate to `<1–50>-courier.push.apple.com`, port 5223, or 443
-  through a proxy. The packets are `apns-pack-v1`. Apple picks how many keys and values we must remember.
-- **Envelopes** (`courier/messages.py`): binary plists with a command `c`, a GUID `U` and a sender `sP`. Ours list one
-  encrypted copy per device in `dtl`. Apple's hold only our copy, in `P`.
-- **Lookups** (`courier/lookup.py`): command 96 asks for the devices of a handle, and 97 answers. The device's key is in
-  `kt-loggable-data`, one message inside another. We check both signatures over its PQ3 keys, and never fall back to the
-  older encryption.
-- **PQ3** (`tetra/`): a double ratchet over P-256 and ML-KEM. A session starts with ML-KEM-1024 and goes on with
-  ML-KEM-768.
-- **Confirmations** (`client.py`): we save a session before we send with it, and before we confirm what we received.
-  Apple delivers again whatever we did not confirm, and a GUID we know gives no second event.
+- **Push socket** (`courier/client.py`, `courier/codec.py`): TLS with the push certificate to
+  `<1-50>-courier.push.apple.com:5223` (or `:443` through an HTTP/SOCKS proxy via `python-socks`). Framing is
+  `apns-pack-v1`.
+- **Envelopes & lookups** (`courier/service.py`): binary plists over `com.apple.madrid` — command `96`/`97` for handle
+  device lookups, `100` for messages, `101`/`102` for delivered/read receipts.
+- **PQ3 encryption** (`tetra/`): double ratchet over P-256 + ML-KEM (ML-KEM-1024 on session start, ML-KEM-768 on
+  ratchet steps). Devices without valid PQ3 signatures are rejected.
+- **Client** (`client.py`): `IMessageClient` opens the socket, looks up recipient devices, seals/opens PQ3 messages, and
+  yields `TextMessage` and `ReceiptEvent` objects from `client.receive()`.

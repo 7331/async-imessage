@@ -200,6 +200,7 @@ class ProvisioningService:
         if len(trailing) < SPIM_TRAILING_END:
             raise ValueError(f"spim trailing {len(trailing)} bytes, need at least {SPIM_TRAILING_END}")
         encrypted = self.encrypt_session_blocks(plain, session_key=session_key, initial_value=initial_value)
+        # Single-block CBC with a zero IV is equivalent to ECB without enabling modes.ECB.
         mapped = (
             Cipher(algorithms.AES128(SPIM_SIGNATURE_KEY), modes.CBC(bytes(AES_BLOCK_BYTES)))
             .decryptor()
@@ -218,6 +219,7 @@ class ProvisioningService:
     def decrypt_ptm(self, data: bytes, *, key: bytes, seed: bytes) -> bytes:
         if not data or len(data) % AES_BLOCK_BYTES:
             raise ValueError(f"ptm payload is {len(data)} bytes, not a non-empty multiple of {AES_BLOCK_BYTES}")
+        # Single-block CBC with a zero IV unwraps the transport key before CBC-decrypting the PTM payload.
         unwrapped = (
             Cipher(algorithms.AES128(PTM_KEY_UNWRAP_KEY), modes.CBC(bytes(AES_BLOCK_BYTES))).encryptor().update(key)
         )

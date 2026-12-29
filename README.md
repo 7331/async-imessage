@@ -1,67 +1,73 @@
 # async-imessage
 
-An async Python client for iMessage, with Apple's PQ3 encryption and a sign-up of its own.
+An async Python 3.15+ library for iMessage, with Apple's PQ3 encryption and one-time device sign-up.
 Derived from [`imsg`](https://github.com/ehmo/imsg) under its `MIT + NO CLAUDE` license.
-
-It sends and receives texts, to one person or several, with delivered and read receipts. It writes only to devices that
-support PQ3, and raises `UnsupportedDeviceError` for any other. It has no attachments, reactions, edits, typing, group
-names or iCloud history.
 
 > Use a spare Apple ID. Apple blocks accounts that use unofficial clients.
 
-## Sign up
+## Sign up (once)
 
-You need two things that only Apple hardware gives you:
+You need two things from Apple hardware:
 
 1. **A push certificate and its key**, PEM or DER, that no running client uses.
-2. **A hardware signer**, as a command in `ASYNC_IMESSAGE_SIGNER_COMMAND` or as a server in `ASYNC_IMESSAGE_SIGNER_URL`,
-   with an optional `ASYNC_IMESSAGE_SIGNER_TOKEN`. [docs/protocol.md](docs/protocol.md#hardware-signer) says what it
-   must answer.
-
-```bash
-uv run python -m scripts.sign_up \
-  --email you@example.com \
-  --handle you@example.com \
-  --push-certificate push.pem \
-  --push-key push-key.pem
-```
-
-It asks for the password and the two-factor code, and fills `~/.local/share/async-imessage`. Run it again and the device
-keeps its keys.
-
-## Use
+2. **A hardware signer** (`SignerCommand` or `SignerServer`). See [docs/protocol.md](docs/protocol.md#hardware-signer).
 
 ```python
-import asyncio
+from pathlib import Path
+
+from pydantic import SecretBytes, SecretStr
+
+from async_imessage.client import open_httpx_client
+from async_imessage.configuration import Settings
+from async_imessage.registration.command_signer import SignerCommand
+from async_imessage.registration.service import RegistrationService
+
+
+async def ask_code() -> str:
+    return input("Two-factor code: ")
+
+
+async def sign_up() -> None:
+    settings = Settings()
+    async with open_httpx_client(proxy=settings.proxy) as httpx_client:
+        service = RegistrationService(settings, httpx_client=httpx_client, signer=SignerCommand("my-signer"))
+        account = await service.sign_up(
+            "you@example.com",
+            password=SecretStr("your-password"),
+            push_certificate=Path("push.pem").read_bytes(),
+            push_key=SecretBytes(Path("push-key.pem").read_bytes()),
+            handle="you@example.com",
+            ask_two_factor_code=ask_code,
+        )
+    Path("account.json").write_bytes(account.model_dump_json(indent=2).encode())
+```
+
+## Send and receive
+
+```python
+from pathlib import Path
 
 from async_imessage.client import IMessageClient
-from async_imessage.configuration import Settings
+from async_imessage.models import AccountState
 
 
 async def main() -> None:
-    async with IMessageClient(Settings()) as client:
+    account = AccountState.model_validate_json(Path("account.json").read_bytes())
+    async with IMessageClient(account) as client:
         await client.send_text("hello", handles=["friend@example.com"])
-        async for event in client.receive_events():
+        async for event in client.receive():
             print(event)
-
-
-asyncio.run(main())
 ```
-
-Delivered receipts go out by themselves. `client.send_receipt` tells a sender you read their message.
-
-`ASYNC_IMESSAGE_STATE_DIRECTORY` names another folder. `ASYNC_IMESSAGE_PROXY` sends everything through an HTTP or HTTPS
-proxy, such as `http://user:password@host:port`.
 
 ## Develop
 
 ```bash
-uv run pytest
+uv run python -m unittest discover -s tests
 uv run ruff check && uv run ruff format --check
 uv run ty check
+uv run lint-imports
+uv run deptry .
 ```
-
-No test talks to Apple.
 
 ## License
 

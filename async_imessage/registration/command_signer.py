@@ -7,7 +7,7 @@ from async_imessage.registration.models import CertificateChain, SignatureReply
 
 
 class SignerCommand:
-    """Subprocess hardware signer invoked as `<cmd> certs` and `<cmd> sign <base64>`."""
+    """Subprocess hardware signer invoked as `<command> certs` and `<command> sign <base64>`."""
 
     def __init__(self, command: str, *, timeout_seconds: float = 60.0) -> None:
         self.command = command

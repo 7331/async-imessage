@@ -175,6 +175,8 @@ class TetraService:
         )
 
     def starts_new_session(self, message: TetraMessage, *, session: TetraSession) -> bool:
+        # Session start uses ML-KEM-1024 (1568 B encapsulation) and sets used_prekey_hash on message 0;
+        # ratchet steps use ML-KEM-768 (1088 B).
         initial_kem_bytes = 1568
         return bool(message.used_prekey_hash) or (
             len(message.kem_encapsulation) == initial_kem_bytes

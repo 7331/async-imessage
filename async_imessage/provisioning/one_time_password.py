@@ -105,6 +105,7 @@ class OneTimePasswordCipher:
     """Computes Apple's 28-byte `X-Apple-I-MD` time-windowed one-time password."""
 
     def hash_arx(self, message: bytes) -> tuple[int, ...]:
+        # Apple's modified SHA-256 compression uses altered signs and XORs, so hashlib.sha256 cannot replace it.
         padded = message + b"\x80" + bytes((55 - len(message)) % 64) + (len(message) * 8).to_bytes(8, "big")
         state = list(ARX_INITIAL)
         output: tuple[int, ...] = ()
@@ -252,6 +253,7 @@ class OneTimePasswordCipher:
         return bytes(out)
 
     def run_cbc_mac(self, blocks: list[bytes], *, scattered: bytes) -> bytes:
+        # Scattered metadata provides 10 independent round keys rather than a standard AES-128 key schedule.
         raw_round_keys = bytes(
             left ^ right for left, right in zip(scattered[0x30:0xD0], scattered[0xE0:0x180], strict=True)
         )
