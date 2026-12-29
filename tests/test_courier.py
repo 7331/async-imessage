@@ -2,7 +2,6 @@ import asyncio
 import base64
 import unittest
 
-from pydantic import SecretStr
 from python_socks import ProxyError
 
 from async_imessage.courier.client import open_courier
@@ -29,7 +28,7 @@ class CourierProxyTests(unittest.IsolatedAsyncioTestCase):
 
         async with await asyncio.start_server(turn_away, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
-            proxy = SecretStr(f"http://me:p%40ss@127.0.0.1:{port}")
+            proxy = f"http://me:p%40ss@127.0.0.1:{port}"
             with self.assertRaisesRegex(ProxyError, "407") as caught:
                 await open_courier(create_push_identity(), proxy=proxy)
             self.assertNotIn("p%40ss", str(caught.exception))
@@ -37,7 +36,7 @@ class CourierProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(base64.b64encode(b"me:p@ss"), requests[0])
 
     async def test_bad_proxy_url_holds_no_credentials(self) -> None:
-        proxy = SecretStr("ftp://secret-user:secret-pass@127.0.0.1:8080")
+        proxy = "ftp://secret-user:secret-pass@127.0.0.1:8080"
         with self.assertRaises(ValueError) as caught:
             await open_courier(create_push_identity(), proxy=proxy)
         self.assertNotIn("secret-", str(caught.exception))

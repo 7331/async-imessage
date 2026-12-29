@@ -14,7 +14,7 @@ from async_imessage.courier.client import Courier
 from async_imessage.courier.enums import MadridCommand, NotificationField
 from async_imessage.courier.models import Envelope, EnvelopeDevice, LookupReply, PackedPacket
 from async_imessage.enums import EncryptionMode
-from async_imessage.models import CertifiedKey, Device, TextMessage
+from async_imessage.models import CertifiedKey, Device, DeviceProfile, TextMessage
 from async_imessage.tetra.service import TetraService
 
 
@@ -23,6 +23,9 @@ class MadridService:
 
     def __init__(self) -> None:
         self.tetra = TetraService()
+
+    def format_user_agent(self, profile: DeviceProfile) -> str:
+        return f"[macOS,{profile.os_version},{profile.os_build},{profile.hardware_model}]"
 
     def sign_ids_request(self, key_der: bytes, *, bag_key: str, body: bytes, push_token: bytes) -> tuple[bytes, bytes]:
         match serialization.load_der_private_key(key_der, password=None):

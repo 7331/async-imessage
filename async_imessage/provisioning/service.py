@@ -10,8 +10,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import httpx
 from pydantic import AliasPath, Field
 
-from async_imessage.configuration import Settings
-from async_imessage.models import AnisetteData, DeviceIdentity, DeviceProvisioning, IMessageModel
+from async_imessage.models import AnisetteData, DeviceIdentity, DeviceProfile, DeviceProvisioning, IMessageModel
 from async_imessage.provisioning.one_time_password import OneTimePasswordCipher
 from async_imessage.request_sender import RequestSender
 
@@ -240,10 +239,10 @@ class ProvisioningService:
             client_info=device.client_info,
         )
 
-    def create_device_identity(self, settings: Settings) -> DeviceIdentity:
-        system = f"macOS;{settings.os_version};{settings.os_build}"
+    def create_device_identity(self, profile: DeviceProfile) -> DeviceIdentity:
+        system = f"macOS;{profile.os_version};{profile.os_build}"
         return DeviceIdentity(
             unique_device_id=str(uuid.uuid4()).upper(),
-            client_info=f"<{settings.hardware_model}> <{system}> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+            client_info=f"<{profile.hardware_model}> <{system}> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
             local_user_uuid=secrets.token_hex(32).upper(),
         )

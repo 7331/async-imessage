@@ -14,14 +14,14 @@ import httpx
 from pydantic import Base64Bytes, BaseModel, SecretBytes, SecretStr
 from pydantic_core import to_json
 
-from async_imessage.client import IMessageClient, open_httpx_client
-from async_imessage.configuration import Settings
+from async_imessage.client import IMessageClient
 from async_imessage.models import AccountState, DeviceProvisioning
 from async_imessage.provisioning.one_time_password import OneTimePasswordCipher
 from async_imessage.registration.command_signer import SignerCommand
 from async_imessage.registration.http_signer import SignerServer
 from async_imessage.registration.models import ServerBag
 from async_imessage.registration.service import RegistrationService
+from async_imessage.request_sender import open_httpx_client
 from tests.certificates import create_push_identity, generate_key, issue_certificate
 from tests.stand_in_apple import StandInApple
 
@@ -153,7 +153,6 @@ async def run_sign_up(
 
     async with open_httpx_client(transport=httpx.MockTransport(website.answer)) as httpx_client:
         service = RegistrationService(
-            Settings(),
             httpx_client=httpx_client,
             courier_opener=website.apple.open_courier,
             signer=signer,

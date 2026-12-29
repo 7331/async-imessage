@@ -18,11 +18,10 @@ import httpx
 from pydantic import SecretBytes, SecretStr
 import structlog
 
-from async_imessage.configuration import Settings, build_user_agent
 from async_imessage.courier.client import Courier, open_courier
 from async_imessage.courier.service import MadridService
 from async_imessage.enums import TetraVersion
-from async_imessage.models import AccountState, CertifiedKey, MessageIdentity, NGMIdentity, PushIdentity
+from async_imessage.models import AccountState, CertifiedKey, DeviceProfile, MessageIdentity, NGMIdentity, PushIdentity
 from async_imessage.provisioning.service import ProvisioningService
 from async_imessage.registration.command_signer import SignerCommand
 from async_imessage.registration.http_signer import SignerServer
@@ -54,20 +53,21 @@ class RegistrationService:
 
     def __init__(
         self,
-        settings: Settings,
         *,
         httpx_client: httpx.AsyncClient,
         signer: SignerCommand | SignerServer,
+        proxy: str | None = None,
+        device_profile: DeviceProfile | None = None,
         courier_opener: Callable[[PushIdentity], Awaitable[Courier]] | None = None,
         draw_bytes: Callable[[int], bytes] = secrets.token_bytes,
     ) -> None:
-        self.settings = settings
+        self.profile = device_profile or DeviceProfile()
         self.sender = RequestSender(httpx_client)
-        self.courier_opener = courier_opener or functools.partial(open_courier, proxy=settings.proxy)
+        self.courier_opener = courier_opener or functools.partial(open_courier, proxy=proxy)
         self.signer = signer
         self.draw_bytes = draw_bytes
         self.madrid = MadridService()
-        self.user_agent = build_user_agent(settings)
+        self.user_agent = self.madrid.format_user_agent(self.profile)
 
     async def sign_up(
         self,
@@ -85,7 +85,7 @@ class RegistrationService:
         chain = await self.signer.fetch_certificate_chain()
 
         provisioning_service = ProvisioningService(httpx_client=self.sender.httpx_client)
-        device = existing.device if existing else provisioning_service.create_device_identity(self.settings)
+        device = existing.device if existing else provisioning_service.create_device_identity(self.profile)
         if existing:
             provisioning = existing.provisioning
         else:
@@ -112,7 +112,7 @@ class RegistrationService:
         push = PushIdentity(certificate_der=push_draft.certificate_der, key_der=push_draft.key_der, token=courier.token)
 
         validation_data = await ValidationService(
-            self.settings, httpx_client=self.sender.httpx_client, draw_bytes=self.draw_bytes
+            httpx_client=self.sender.httpx_client, os_build=self.profile.os_build, draw_bytes=self.draw_bytes
         ).generate_validation_data()
 
         ngm = existing.ngm_identity if existing else self.create_ngm_identity()
@@ -330,20 +330,20 @@ class RegistrationService:
             **dict.fromkeys(capabilities, 1),
         }
         root = {
-            "hardware-version": self.settings.hardware_model,
+            "hardware-version": self.profile.hardware_model,
             "language": "en-US",
             "retry-count": 0,
-            "os-version": f"macOS,{self.settings.os_version},{self.settings.os_build}",
-            "software-version": self.settings.os_build,
+            "os-version": f"macOS,{self.profile.os_version},{self.profile.os_build}",
+            "software-version": self.profile.os_build,
             "device-name": "MacBook Pro",
             "validation-data": validation_data,
             "private-device-data": {
                 **dict.fromkeys(("ap", "dt", "gt", "h", "ktf", "m", "p", "s", "t", "v"), 1),
                 "ktv": 120,
                 "d": f"{now - 978_307_200.0:.6f}",
-                "pb": self.settings.os_build,
+                "pb": self.profile.os_build,
                 "pn": "macOS",
-                "pv": self.settings.os_version,
+                "pv": self.profile.os_version,
                 "u": unique_device_id,
             },
             "services": [

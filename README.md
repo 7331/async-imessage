@@ -17,10 +17,9 @@ from pathlib import Path
 
 from pydantic import SecretBytes, SecretStr
 
-from async_imessage.client import open_httpx_client
-from async_imessage.configuration import Settings
 from async_imessage.registration.command_signer import SignerCommand
 from async_imessage.registration.service import RegistrationService
+from async_imessage.request_sender import open_httpx_client
 
 
 async def ask_code() -> str:
@@ -28,9 +27,8 @@ async def ask_code() -> str:
 
 
 async def sign_up() -> None:
-    settings = Settings()
-    async with open_httpx_client(proxy=settings.proxy) as httpx_client:
-        service = RegistrationService(settings, httpx_client=httpx_client, signer=SignerCommand("my-signer"))
+    async with open_httpx_client() as httpx_client:
+        service = RegistrationService(httpx_client=httpx_client, signer=SignerCommand("my-signer"))
         account = await service.sign_up(
             "you@example.com",
             password=SecretStr("your-password"),

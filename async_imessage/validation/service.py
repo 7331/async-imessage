@@ -9,7 +9,6 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 import httpx
 from pydantic import Field
 
-from async_imessage.configuration import Settings
 from async_imessage.models import IMessageModel
 from async_imessage.request_sender import RequestSender
 from async_imessage.validation.cipher import ValidationCipher
@@ -25,15 +24,15 @@ class ValidationService:
 
     def __init__(
         self,
-        settings: Settings,
         *,
         httpx_client: httpx.AsyncClient,
+        os_build: str = "22F82",
         draw_bytes: Callable[[int], bytes] = secrets.token_bytes,
     ) -> None:
         self.sender = RequestSender(httpx_client)
         self.draw_bytes = draw_bytes
         self.cipher = ValidationCipher()
-        self.hardware = self.serialize_hardware(settings.os_build)
+        self.hardware = self.serialize_hardware(os_build)
 
     async def generate_validation_data(self) -> bytes:
         public_key = await self.fetch_public_key()

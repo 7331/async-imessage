@@ -9,7 +9,6 @@ import tempfile
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives import serialization
-from pydantic import SecretStr
 from python_socks import ProxyError
 from python_socks.async_.asyncio import Proxy
 
@@ -17,7 +16,7 @@ from async_imessage.courier.codec import PackedCodec
 from async_imessage.courier.enums import AckField, ConnectAckField, ConnectField, CourierCommand, NotificationField
 from async_imessage.courier.models import PackedPacket
 from async_imessage.models import PushIdentity
-from async_imessage.request_sender import load_apple_roots, unwrap_proxy
+from async_imessage.request_sender import load_apple_roots
 
 
 class Courier:
@@ -115,8 +114,10 @@ class Courier:
                 raise TypeError(f"packet 0x{packet.command:02x} field {field_id} is not bytes")
 
 
-async def open_courier(push: PushIdentity, *, proxy: SecretStr | None = None, timeout_seconds: float = 30.0) -> Courier:
+async def open_courier(push: PushIdentity, *, proxy: str | None = None, timeout_seconds: float = 30.0) -> Courier:
     """Connect to Apple's push courier over TLS, optionally tunneling through an HTTP or SOCKS proxy."""
+    if proxy is not None and not proxy.strip():
+        raise ValueError("proxy URL must not be empty")
     alpn_cache_limits = {
         "apns-pack-v1": 256,
         "apns-pack-v1:4096:4096": 4096,
@@ -144,20 +145,19 @@ async def open_courier(push: PushIdentity, *, proxy: SecretStr | None = None, ti
         context.load_cert_chain(certificate_path)
 
     host = f"{secrets.randbelow(50) + 1}-courier.push.apple.com"
-    proxy_url = unwrap_proxy(proxy)
     async with asyncio.timeout(timeout_seconds):
-        if proxy_url is None:
+        if proxy is None:
             reader, writer = await asyncio.open_connection(
                 host, 5223, ssl=context, server_hostname="courier.push.apple.com"
             )
         else:
             try:
-                sock = await Proxy.from_url(proxy_url).connect(dest_host=host, dest_port=443)
+                sock = await Proxy.from_url(proxy).connect(dest_host=host, dest_port=443)
             except ProxyError as error:
-                message = strip_proxy_credentials(str(error), proxy_url=proxy_url)
+                message = strip_proxy_credentials(str(error), proxy_url=proxy)
                 raise ProxyError(message, error.error_code) from None
             except ValueError as error:
-                raise ValueError(strip_proxy_credentials(str(error), proxy_url=proxy_url)) from None
+                raise ValueError(strip_proxy_credentials(str(error), proxy_url=proxy)) from None
             reader, writer = await asyncio.open_connection(
                 sock=sock, ssl=context, server_hostname="courier.push.apple.com"
             )

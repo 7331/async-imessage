@@ -13,6 +13,12 @@ class IMessageModel(BaseModel):
     )
 
 
+class DeviceProfile(IMessageModel):
+    os_version: str = "13.4.1"
+    os_build: str = "22F82"
+    hardware_model: str = "MacBookPro18,3"
+
+
 class DeviceIdentity(IMessageModel):
     unique_device_id: str
     client_info: str

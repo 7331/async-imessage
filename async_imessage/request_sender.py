@@ -1,9 +1,9 @@
 from collections.abc import Awaitable, Mapping
 import importlib.resources
 import plistlib
+import ssl
 
 import httpx
-from pydantic import SecretStr
 
 from async_imessage.models import GrandSlamEnvelope
 
@@ -12,8 +12,29 @@ def load_apple_roots() -> str:
     return importlib.resources.files("async_imessage").joinpath("apple_root_ca.pem").read_text()
 
 
-def unwrap_proxy(proxy: SecretStr | None) -> str | None:
-    return proxy.get_secret_value() or None if proxy is not None else None
+def open_httpx_client(
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    proxy: str | None = None,
+    timeout_seconds: float = 30.0,
+) -> httpx.AsyncClient:
+    """Open an `httpx.AsyncClient` with Apple's bundled root certificates and optional proxy."""
+    if proxy is not None and not proxy.strip():
+        raise ValueError("proxy URL must not be empty")
+    mounts: dict[str, httpx.AsyncBaseTransport] = {}
+    if transport is None:
+        apple_roots = load_apple_roots()
+        default_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        default_context.load_default_certs()
+        default_context.load_verify_locations(cadata=apple_roots)
+        transport = httpx.AsyncHTTPTransport(verify=default_context, proxy=proxy)
+
+        apple_only = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        apple_only.load_verify_locations(cadata=apple_roots)
+        mounts["https://gsa.apple.com"] = httpx.AsyncHTTPTransport(verify=apple_only, proxy=proxy)
+    client = httpx.AsyncClient(transport=transport, mounts=mounts, trust_env=False, timeout=timeout_seconds)
+    client.headers.clear()
+    return client
 
 
 class RequestSender:

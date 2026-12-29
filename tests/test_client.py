@@ -44,6 +44,17 @@ class IMessageClientTests(unittest.IsolatedAsyncioTestCase):
                 assert isinstance(restarted, TextMessage)
                 self.assertEqual(restarted.text, "after restart")
 
+                saved_sessions = dict(bob.sessions)
+            async with (
+                IMessageClient(alice_account, courier_opener=apple.open_courier, sessions=alice.sessions) as alice,
+                IMessageClient(bob_account, courier_opener=apple.open_courier, sessions=saved_sessions) as bob,
+            ):
+                await alice.send_text("follow-up on saved ratchet", handles=[bob.handle])
+                async with asyncio.timeout(5):
+                    resumed = await anext(bob.receive())
+                assert isinstance(resumed, TextMessage)
+                self.assertEqual(resumed.text, "follow-up on saved ratchet")
+
     async def test_nothing_goes_to_a_device_without_pq3(self) -> None:
         async with StandInApple() as apple:
             alice_account = create_account(apple, handle="mailto:alice@example.com")

@@ -10,7 +10,6 @@ from typing import Self
 from cryptography.hazmat.primitives import serialization
 import httpx
 
-from async_imessage.configuration import Settings
 from async_imessage.courier.client import Courier
 from async_imessage.courier.codec import PackedCodec
 from async_imessage.courier.enums import AckField, ConnectAckField, ConnectField, CourierCommand, NotificationField
@@ -131,7 +130,6 @@ class StandInApple:
 
 def create_registration_service(apple: StandInApple) -> RegistrationService:
     return RegistrationService(
-        Settings(),
         httpx_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200))),
         courier_opener=apple.open_courier,
         signer=SignerCommand("true"),

@@ -2,46 +2,16 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 import functools
-import ssl
 from typing import Self
 import uuid
 
-import httpx
-from pydantic import SecretStr
-
-from async_imessage.configuration import Settings, build_user_agent
 from async_imessage.courier.client import Courier, open_courier
 from async_imessage.courier.enums import CourierCommand, MadridCommand
 from async_imessage.courier.models import Envelope, EnvelopeDevice, PackedPacket
 from async_imessage.courier.service import MadridService
 from async_imessage.enums import EncryptionMode, ReceiptKind
-from async_imessage.models import AccountState, Device, PushIdentity, ReceiptEvent, TextMessage
-from async_imessage.request_sender import load_apple_roots, unwrap_proxy
+from async_imessage.models import AccountState, Device, DeviceProfile, PushIdentity, ReceiptEvent, TextMessage
 from async_imessage.tetra.models import ConversationParty, TetraSession
-
-
-def open_httpx_client(
-    *,
-    transport: httpx.AsyncBaseTransport | None = None,
-    proxy: SecretStr | None = None,
-    timeout_seconds: float = 30.0,
-) -> httpx.AsyncClient:
-    """Open an `httpx.AsyncClient` with Apple's bundled root certificates and optional proxy."""
-    proxy_url = unwrap_proxy(proxy)
-    mounts: dict[str, httpx.AsyncBaseTransport] = {}
-    if transport is None:
-        apple_roots = load_apple_roots()
-        default_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        default_context.load_default_certs()
-        default_context.load_verify_locations(cadata=apple_roots)
-        transport = httpx.AsyncHTTPTransport(verify=default_context, proxy=proxy_url)
-
-        apple_only = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        apple_only.load_verify_locations(cadata=apple_roots)
-        mounts["https://gsa.apple.com"] = httpx.AsyncHTTPTransport(verify=apple_only, proxy=proxy_url)
-    client = httpx.AsyncClient(transport=transport, mounts=mounts, trust_env=False, timeout=timeout_seconds)
-    client.headers.clear()
-    return client
 
 
 class IMessageClient:
@@ -51,20 +21,26 @@ class IMessageClient:
         self,
         account: AccountState,
         *,
-        proxy: SecretStr | None = None,
+        proxy: str | None = None,
+        timeout_seconds: float = 30.0,
+        device_profile: DeviceProfile | None = None,
+        sessions: dict[bytes, TetraSession] | None = None,
         courier_opener: Callable[[PushIdentity], Awaitable[Courier]] | None = None,
-        user_agent: str | None = None,
     ) -> None:
-        self.courier_opener = courier_opener or functools.partial(open_courier, proxy=proxy)
+        self.courier_opener = courier_opener or functools.partial(
+            open_courier, proxy=proxy, timeout_seconds=timeout_seconds
+        )
         self.madrid = MadridService()
         self.handle = account.handle
         self.identity = account.ngm_identity
         self.device_public_key = self.madrid.tetra.public_key_bytes(account.ngm_identity.device_private_key)
         self.push = account.push
         self.ids = account.ids
-        self.user_agent = user_agent or build_user_agent(Settings())
+        self.user_agent = self.madrid.format_user_agent(device_profile or DeviceProfile())
         self.courier: Courier | None = None
         self.sessions: dict[bytes, TetraSession] = {}
+        if sessions is not None:
+            self.sessions.update(sessions)
         self.buffered_packets: deque[PackedPacket] = deque()
 
     async def __aenter__(self) -> Self:
