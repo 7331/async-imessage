@@ -1,12 +1,12 @@
-import functools
 from datetime import UTC, datetime, timedelta
+import functools
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from async_imessage.registration.identity import PushIdentity, parse_push_identity
+from async_imessage.models import PushIdentity
 
 
 @functools.cache
@@ -15,7 +15,6 @@ def generate_key() -> rsa.RSAPrivateKey:
 
 
 def issue_certificate(name: str, *, issuer: str, is_authority: bool) -> x509.Certificate:
-    """A certificate good for 2026. They all share one key, so only the names and rights in them differ."""
     start = datetime(2026, 1, 1, tzinfo=UTC)
     return (
         x509.CertificateBuilder()
@@ -32,9 +31,9 @@ def issue_certificate(name: str, *, issuer: str, is_authority: bool) -> x509.Cer
 
 def create_push_identity() -> PushIdentity:
     certificate = issue_certificate("push", issuer="push", is_authority=False)
-    return parse_push_identity(
-        certificate.public_bytes(serialization.Encoding.PEM),
-        key=generate_key().private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    return PushIdentity(
+        certificate_der=certificate.public_bytes(serialization.Encoding.DER),
+        key_der=generate_key().private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
         ),
     )

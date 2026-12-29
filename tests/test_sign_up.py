@@ -1,36 +1,31 @@
+import asyncio
 import base64
 import gzip
-import itertools
+from pathlib import Path
 import plistlib
 import sys
-from pathlib import Path
+import tempfile
+import unittest
 
-import httpx
-import pytest
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
+import httpx
 from pydantic import Base64Bytes, BaseModel, SecretBytes, SecretStr
 from pydantic_core import to_json
 
-from async_imessage.client import IMessageClient
+from async_imessage.client import IMessageClient, open_httpx_client
 from async_imessage.configuration import Settings
-from async_imessage.errors import ProtocolError
-from async_imessage.http import AppleHTTPS
-from async_imessage.provisioning.anisette import DeviceProvisioning
-from async_imessage.provisioning.one_time_password import build_one_time_password
-from async_imessage.registration.hardware_signer import build_hardware_signer
-from async_imessage.registration.identity import load_setup_state
+from async_imessage.models import AccountState, DeviceProvisioning
+from async_imessage.provisioning.one_time_password import OneTimePasswordCipher
+from async_imessage.registration.command_signer import SignerCommand
+from async_imessage.registration.http_signer import SignerServer
 from async_imessage.registration.models import ServerBag
-from async_imessage.registration.service import verify_server_bag
-from async_imessage.registration.sign_up import SignUpService
-from async_imessage.state_files import read_model
+from async_imessage.registration.service import RegistrationService
 from tests.certificates import create_push_identity, generate_key, issue_certificate
 from tests.stand_in_apple import StandInApple
 
 START_OF_2026 = 1_767_225_600
-ROOT = issue_certificate("root", issuer="root", is_authority=True)
 
 
 class Answer(BaseModel):
@@ -41,8 +36,6 @@ class Answer(BaseModel):
 
 
 class Recording(BaseModel):
-    """What Apple's side answered to one sign-up, the random numbers we drew, and what must come out."""
-
     answers: list[Answer]
     random: list[Base64Bytes]
     validation_root: Base64Bytes
@@ -56,7 +49,6 @@ def load_recording() -> Recording:
 
 
 def build_server_bag(*certificates: x509.Certificate) -> ServerBag:
-    """Apple's address list, signed by the first certificate."""
     host = "https://identity.ess.apple.com"
     bag = plistlib.dumps({"id-authenticate-ds-id": f"{host}/authenticate", "id-register": f"{host}/register"})
     return ServerBag.model_validate(
@@ -73,17 +65,23 @@ def build_plist_response(document: dict[str, object]) -> httpx.Response:
 
 
 class AppleWebsite:
-    """Gives the recorded answers in their order, and registers devices with the stand-in Apple."""
-
     def __init__(self, recording: Recording, *, apple: StandInApple) -> None:
         self.recording = recording
         self.apple = apple
+        self.failing_endpoint: str | None = None
+        self.connection_error: type[httpx.TransportError] | None = None
         self.registrations: list[dict[str, object]] = []
         self.requests: list[httpx.Request] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         match request.url.path.rsplit("/", 1)[-1]:
+            case endpoint if endpoint == self.failing_endpoint:
+                if self.connection_error is not None:
+                    raise self.connection_error("no answer")
+                return httpx.Response(
+                    500, headers={"Set-Cookie": "apple-cookie"}, stream=httpx.ByteStream(b"apple-reply")
+                )
             case "getBag":
                 bag = build_server_bag(issue_certificate("Apple", issuer="root", is_authority=False))
                 return build_plist_response(bag.model_dump(by_alias=True))
@@ -110,104 +108,188 @@ class AppleWebsite:
         return build_plist_response({"status": 0, "services": [{"status": 0, "users": users}]})
 
 
-def create_settings(directory: Path) -> Settings:
-    """Settings with a signer that always gives the same answer."""
+def read_all_text(error: httpx.HTTPError) -> str:
+    """All text reachable from the error, as an error reporter that keeps whole objects would store it."""
+    text: list[str] = []
+    seen: list[object] = []
+    waiting: list[object] = [error, *error.args]
+    while waiting:
+        value = waiting.pop()
+        if any(value is other for other in seen):
+            continue
+        seen.append(value)
+        match value:
+            case str():
+                text.append(value)
+            case bytes():
+                text.append(value.decode("latin-1"))
+            case dict():
+                waiting.extend((*value.keys(), *value.values()))
+            case list() | tuple():
+                waiting.extend(value)
+            case BaseException():
+                waiting.extend((*vars(value).values(), *value.args, value.__cause__, value.__context__))
+            case _:
+                waiting.extend(getattr(value, "__dict__", {}).values())
+    return "\n".join(text)
+
+
+def create_signer(directory: Path) -> SignerCommand:
     answer = {"leaf_der_b64": "bGVhZg==", "intermediate_der_b64": "aW50ZXJtZWRpYXRl", "sig_der_b64": "c2lnbmF0dXJl"}
     signer = directory / "signer.py"
     signer.write_text(f"print({to_json(answer).decode()!r})")
-    return Settings(state_directory=directory / "state", signer_command=f"{sys.executable} {signer}")
+    return SignerCommand(f"{sys.executable} {signer}")
 
 
-async def sign_up(website: AppleWebsite, *, settings: Settings) -> None:
+async def run_sign_up(
+    website: AppleWebsite, *, signer: SignerCommand, existing: AccountState | None = None
+) -> AccountState:
     recording = website.recording
     push = create_push_identity()
     codes = iter(("000000", "12 34 56"))
-    seconds = itertools.count(START_OF_2026)
 
     async def ask_two_factor_code() -> str:
         return next(codes)
 
-    async with AppleHTTPS(transport=httpx.MockTransport(website.answer)) as transport:
-        service = SignUpService(
-            settings,
-            transport=transport,
-            open_courier=website.apple.open_courier,
-            signer=build_hardware_signer(settings),
-            trusted_roots=[ROOT, x509.load_der_x509_certificate(recording.validation_root)],
-            clock=lambda: next(seconds),
+    async with open_httpx_client(transport=httpx.MockTransport(website.answer)) as httpx_client:
+        service = RegistrationService(
+            Settings(),
+            httpx_client=httpx_client,
+            courier_opener=website.apple.open_courier,
+            signer=signer,
             draw_bytes=lambda _: recording.random.pop(0),
         )
-        await service.sign_up(
+        return await service.sign_up(
             "twofactor@example.com",
             password=SecretStr("correct-horse-battery"),
             push_certificate=push.certificate_der,
             push_key=SecretBytes(push.key_der),
             handle="alice@example.com",
             ask_two_factor_code=ask_two_factor_code,
+            existing=existing,
         )
 
 
-async def test_a_sign_up_leaves_a_folder_the_client_starts_from(apple: StandInApple, tmp_path: Path) -> None:
-    website = AppleWebsite(load_recording(), apple=apple)
-    settings = create_settings(tmp_path)
-    await sign_up(website, settings=settings)
-    provisioning = read_model(settings.state_directory / "provisioning.json", model_class=DeviceProvisioning)
-    assert provisioning == website.recording.provisioning
-    assert website.registrations[0]["validation-data"] == website.recording.validation_data
-    # The files hold keys, so nobody else may read them.
-    assert {path.stat().st_mode & 0o777 for path in settings.state_directory.iterdir()} == {0o600}
-    async with IMessageClient(settings, open_courier=apple.open_courier) as client:
-        assert client.handle == "mailto:alice@example.com"
+class SignUpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sign_up_produces_account_state_the_client_starts_from(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            async with StandInApple() as apple:
+                website = AppleWebsite(load_recording(), apple=apple)
+                account = await run_sign_up(website, signer=create_signer(Path(directory)))
+                self.assertEqual(account.provisioning, website.recording.provisioning)
+                self.assertEqual(website.registrations[0]["validation-data"], website.recording.validation_data)
+                restored = AccountState.model_validate_json(account.model_dump_json())
+                async with IMessageClient(restored, courier_opener=apple.open_courier) as client:
+                    self.assertEqual(client.handle, "mailto:alice@example.com")
+
+    async def test_second_sign_up_keeps_the_device_and_its_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            signer = create_signer(Path(directory))
+            async with StandInApple() as apple:
+                first = await run_sign_up(AppleWebsite(load_recording(), apple=apple), signer=signer)
+                apple.deliver(first.push.token, envelope={"c": 130, "sP": "mailto:bob@example.com"})
+                recording = load_recording()
+                del recording.answers[:3], recording.random[:5]
+                second = await run_sign_up(AppleWebsite(recording, apple=apple), signer=signer, existing=first)
+                self.assertEqual((second.ngm_identity, second.push), (first.ngm_identity, first.push))
+                self.assertEqual(len(apple.unconfirmed[first.push.token]), 1)
+
+    async def test_failing_signer_stops_before_apple(self) -> None:
+        async with StandInApple() as apple:
+            website = AppleWebsite(load_recording(), apple=apple)
+            with self.assertRaisesRegex(RuntimeError, "your signer failed"):
+                await run_sign_up(website, signer=SignerCommand("false"))
+            self.assertFalse(website.requests)
+
+    async def test_busy_apple_is_not_treated_as_wrong_code(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            recording = load_recording()
+            recording.answers[6] = Answer(path=recording.answers[6].path, status=429, headers={}, body=b"")
+            async with StandInApple() as apple:
+                with self.assertRaisesRegex(RuntimeError, "429"):
+                    await run_sign_up(AppleWebsite(recording, apple=apple), signer=create_signer(Path(directory)))
+
+    async def test_error_from_apple_holds_no_sign_in_details(self) -> None:
+        for endpoint in ("lookup", "GsService2", "loginDelegates", "getBag", "authenticate", "register"):
+            with self.subTest(endpoint=endpoint), tempfile.TemporaryDirectory() as directory:
+                async with StandInApple() as apple:
+                    website = AppleWebsite(load_recording(), apple=apple)
+                    website.failing_endpoint = endpoint
+                    with self.assertRaisesRegex(httpx.HTTPStatusError, "500") as caught:
+                        await run_sign_up(website, signer=create_signer(Path(directory)))
+                failed = website.requests[-1]
+                self.assertTrue(failed.url.path.endswith(endpoint))
+                self.assertEqual(caught.exception.request.url.path, failed.url.path)
+                held = read_all_text(caught.exception)
+                sent = [value for value in failed.headers.values() if len(value) > 8 and value != failed.url.host]
+                for secret in (*sent, failed.content.decode("latin-1"), "apple-cookie", "apple-reply"):
+                    if secret:
+                        self.assertNotIn(secret, held)
+
+    async def test_lost_connection_to_apple_holds_no_sign_in_details(self) -> None:
+        endpoints = ("lookup", "midStartProvisioning", "midFinishProvisioning", "GsService2", "trusteddevice")
+        endpoints += ("validate", "loginDelegates", "getBag", "authenticate", "cert-1.0.plist")
+        endpoints += ("initializeValidation", "register")
+        for endpoint in endpoints:
+            with self.subTest(endpoint=endpoint), tempfile.TemporaryDirectory() as directory:
+                async with StandInApple() as apple:
+                    website = AppleWebsite(load_recording(), apple=apple)
+                    website.failing_endpoint = endpoint
+                    website.connection_error = httpx.ConnectTimeout
+                    with self.assertRaisesRegex(httpx.ConnectTimeout, "no answer") as caught:
+                        await run_sign_up(website, signer=create_signer(Path(directory)))
+                failed = website.requests[-1]
+                self.assertEqual(caught.exception.request.url.path, failed.url.path)
+                held = read_all_text(caught.exception)
+                sent = [value for value in failed.headers.values() if len(value) > 8 and value != failed.url.host]
+                for secret in (*sent, failed.content.decode("latin-1")):
+                    if secret:
+                        self.assertNotIn(secret, held)
+
+    async def test_lost_connection_to_signer_holds_no_token(self) -> None:
+        def lose_connection(request: httpx.Request) -> httpx.Response:
+            token = request.headers["Authorization"]
+            raise httpx.ReadTimeout("no answer") from ValueError(token)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lose_connection)) as httpx_client:
+            for signer in (
+                SignerServer("https://signer.example.com", httpx_client=httpx_client, token=SecretStr("secret-token")),
+                SignerServer("https://user:secret-password@signer.example.com", httpx_client=httpx_client),
+            ):
+                for call in (signer.fetch_certificate_chain(), signer.sign(b"digest")):
+                    with self.assertRaisesRegex(httpx.ReadTimeout, "no answer") as caught:
+                        await call
+                    self.assertNotIn("secret-", read_all_text(caught.exception))
+
+    async def test_token_that_is_not_a_valid_header_is_not_printed(self) -> None:
+        async with await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0) as server:
+            host, port = server.sockets[0].getsockname()
+            async with httpx.AsyncClient() as httpx_client:
+                signer = SignerServer(
+                    f"http://{host}:{port}", httpx_client=httpx_client, token=SecretStr("secret-token\n")
+                )
+                with self.assertRaises(httpx.LocalProtocolError) as caught:
+                    await signer.sign(b"digest")
+                self.assertNotIn("secret-", read_all_text(caught.exception))
+
+    async def test_error_from_signer_holds_no_token(self) -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503))) as httpx_client:
+            for signer in (
+                SignerServer("https://signer.example.com", httpx_client=httpx_client, token=SecretStr("secret-token")),
+                SignerServer("https://user:secret-password@signer.example.com", httpx_client=httpx_client),
+            ):
+                for call in (signer.fetch_certificate_chain(), signer.sign(b"digest")):
+                    with self.assertRaisesRegex(httpx.HTTPStatusError, "503") as caught:
+                        await call
+                    self.assertNotIn("secret-", read_all_text(caught.exception))
 
 
-async def test_a_second_sign_up_keeps_the_device_and_its_messages(apple: StandInApple, tmp_path: Path) -> None:
-    settings = create_settings(tmp_path)
-    await sign_up(AppleWebsite(load_recording(), apple=apple), settings=settings)
-    before = load_setup_state(settings.state_directory)
-    apple.deliver(before.push.token, envelope={"c": 130, "sP": "mailto:bob@example.com"})
-    recording = load_recording()
-    # The device is known to Apple by now, so this one starts at the sign-in.
-    del recording.answers[:3], recording.random[:5]
-    await sign_up(AppleWebsite(recording, apple=apple), settings=settings)
-    after = load_setup_state(settings.state_directory)
-    assert (after.identity, after.push) == (before.identity, before.push)
-    assert len(apple.unconfirmed[before.push.token]) == 1
-
-
-async def test_a_signer_that_fails_stops_the_sign_up_before_apple(apple: StandInApple, tmp_path: Path) -> None:
-    website = AppleWebsite(load_recording(), apple=apple)
-    with pytest.raises(ProtocolError, match="your signer failed"):
-        await sign_up(website, settings=Settings(state_directory=tmp_path, signer_command="false"))
-    assert not website.requests
-
-
-async def test_a_busy_apple_is_not_a_wrong_code(apple: StandInApple, tmp_path: Path) -> None:
-    recording = load_recording()
-    recording.answers[6] = Answer(path=recording.answers[6].path, status=429, headers={}, body=b"")
-    with pytest.raises(ProtocolError, match="429"):
-        await sign_up(AppleWebsite(recording, apple=apple), settings=create_settings(tmp_path))
-
-
-def test_the_one_time_password_is_the_recorded_one() -> None:
-    recording = load_recording()
-    password = build_one_time_password(
-        recording.provisioning.metadata,
-        client_secret=recording.provisioning.client_secret,
-        unix_seconds=START_OF_2026 + 60,
-    )
-    assert password == recording.one_time_password
-
-
-def test_only_apple_can_sign_the_address_list() -> None:
-    leaf = issue_certificate("Apple", issuer="root", is_authority=False)
-    bag = build_server_bag(leaf)
-    verify_server_bag(bag, trusted_roots=[ROOT], now=START_OF_2026)
-    with pytest.raises(InvalidSignature):
-        verify_server_bag(bag.model_copy(update={"bag": b"other"}), trusted_roots=[ROOT], now=START_OF_2026)
-    for stranger, now in (
-        (build_server_bag(issue_certificate("Apple", issuer="somebody", is_authority=False)), START_OF_2026),
-        (build_server_bag(issue_certificate("other", issuer="Apple", is_authority=False), leaf), START_OF_2026),
-        (bag, 0),
-    ):
-        with pytest.raises(ProtocolError):
-            verify_server_bag(stranger, trusted_roots=[ROOT], now=now)
+class OneTimePasswordTests(unittest.TestCase):
+    def test_one_time_password_matches_recording(self) -> None:
+        recording = load_recording()
+        password = OneTimePasswordCipher().build_one_time_password(
+            recording.provisioning.metadata,
+            client_secret=recording.provisioning.client_secret,
+            unix_seconds=START_OF_2026 + 60,
+        )
+        self.assertEqual(password, recording.one_time_password)
