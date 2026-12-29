@@ -7,10 +7,10 @@ license = { file = "LICENSE" }
 requires-python = ">=3.15"
 dependencies = [
     "cryptography>=51.0.0",
-    "httpx>=0.29.0",
+    "httpx[socks]>=0.29.0",
     "pydantic>=2.14",
-    "pydantic-core>=2.50",
     "pydantic-settings>=2.16",
+    "python-socks[asyncio]>=2.8.0",
     "structlog>=26.1.0",
 ]
 
@@ -19,31 +19,33 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/async_imessage"]
+packages = ["async_imessage"]
 
 [dependency-groups]
 dev = [
-    "anyio>=4.16",
-    "pytest>=9.0",
+    "deptry>=0.25.0",
+    "import-linter>=2.17",
     "ruff>=0.17",
     "ty>=1.5",
-    "uvloop>=0.24.0",
 ]
 
 [tool.ruff]
 target-version = "py315"
 line-length = 120
-src = ["src", "tests"]
+src = ["async_imessage", "tests"]
 
-# Start from ALL; ignores below are intentional project defaults.
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
-    "D",       # docstrings: only where they say more than the name
-    "CPY",     # no copyright headers
-    "COM812",  # fights the formatter
-    "EM101", "EM102", "TRY003",  # an error says exactly which byte or field Apple got wrong
-    "TC001", "TC002", "TC003",   # imports stay at the top of the file; Pydantic reads annotations at runtime
+    "D",
+    "CPY",
+    "COM812",
+    "EM101",
+    "EM102",
+    "TRY003",
+    "TC001",
+    "TC002",
+    "TC003",
 ]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
@@ -51,9 +53,9 @@ ignore = [
 "typing.cast".msg = "No cast: fix the type, or parse the value at the boundary"
 "typing.TYPE_CHECKING".msg = "No if TYPE_CHECKING blocks: fix the module boundaries and use real runtime imports"
 "os".msg = "Use pathlib, secrets and pydantic-settings"
-"dataclasses".msg = "A value is a frozen pydantic model, never a dataclass"
-"typing.NamedTuple".msg = "Grouped values are frozen pydantic models, not NamedTuple bundles"
-"collections.namedtuple".msg = "Grouped values are frozen pydantic models, not namedtuple bundles"
+"dataclasses".msg = "Value objects are pydantic models, not dataclasses"
+"typing.NamedTuple".msg = "Grouped values are pydantic models, not NamedTuple bundles"
+"collections.namedtuple".msg = "Grouped values are pydantic models, not namedtuple bundles"
 "requests".msg = "httpx is the one HTTP client"
 "aiohttp".msg = "httpx is the one HTTP client"
 "http.client".msg = "httpx is the one HTTP client"
@@ -74,29 +76,31 @@ ignore = [
 "pytest_httpx".msg = "Fake an HTTP API with an httpx.AsyncBaseTransport"
 
 [tool.ruff.lint.per-file-ignores]
-# Apple names fields and files with the words token and secret; the strings are names, not credentials.
-"src/async_imessage/**/constants.py" = ["S105"]
-"src/async_imessage/crypto.py" = [
-    "S303",  # Apple verifies some RSA signatures over SHA-1; the hash is Apple's, not ours to choose
+"async_imessage/courier/service.py" = [
+    "S303",  # Apple verifies IDS RSA signatures over SHA-1
 ]
-"scripts/*" = ["INP001"]  # the scripts are not a package
+"async_imessage/registration/service.py" = [
+    "S505",  # Apple's legacy registration schema requires a 1280-bit RSA key
+]
+"async_imessage/validation/service.py" = [
+    "S303",  # Apple's NAC initializeValidation uses RSA-OAEP-SHA1
+]
 "tests/*" = [
-    "S101",     # asserts are the point
-    "PLR2004",  # wire bytes and lengths are written as they are
-    "PLR0917",  # pytest passes fixtures positionally
+    "S101",
+    "S603",
+    "PLR2004",
+    "PLR0917",
+    "PT009",
+    "PT027",
 ]
 
 [tool.ruff.lint.isort]
 known-first-party = ["async_imessage", "tests"]
+force-sort-within-sections = true
 
 [tool.ruff.lint.pylint]
 max-args = 8
 max-positional-args = 1
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["."]
-anyio_mode = "auto"
 
 [tool.ty.environment]
 python-version = "3.15"
@@ -114,3 +118,29 @@ blanket-ignore-comment = "error"
 disjoint-cast = "error"
 missing-override-decorator = "error"
 unused-ignore-comment = "error"
+
+[tool.importlinter]
+root_package = "async_imessage"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Models are independent of transports and services"
+type = "forbidden"
+source_modules = [
+    "async_imessage.models",
+    "async_imessage.*.models",
+]
+forbidden_modules = [
+    "httpx",
+    "python_socks",
+    "structlog",
+    "async_imessage.client",
+    "async_imessage.*.service",
+]
+
+[tool.deptry]
+extend_exclude = ["tests"]
+known_first_party = ["async_imessage"]
+
+[tool.deptry.package_module_name_map]
+python-socks = "python_socks"
