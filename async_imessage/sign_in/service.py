@@ -137,12 +137,11 @@ class SignInService:
                 return True
             raise RuntimeError(f"Apple did not check the two-factor code: HTTP {response.status_code}")
         reply = TwoFactorStatusReply.model_validate(plistlib.loads(response.content))
-        error_code = reply.status.error_code if reply.status else reply.error_code
-        error_message = reply.status.error_message if reply.status else reply.error_message
-        if error_code == GrandSlamErrorCode.WRONG_TWO_FACTOR_CODE:
+        status = reply.status or reply
+        if status.error_code == GrandSlamErrorCode.WRONG_TWO_FACTOR_CODE:
             return False
-        if error_code not in (None, 0):
-            raise RuntimeError(f"Apple rejected the two-factor code: {error_code} {error_message}")
+        if status.error_code not in (None, 0):
+            raise RuntimeError(f"Apple rejected the two-factor code: {self.sender.format_grand_slam_status(status)}")
         return True
 
     async def sign_in_delegates(self, email: str, *, session: SignInSession) -> AppleSession:

@@ -38,6 +38,7 @@ class AnisetteData(IMessageModel):
 class GrandSlamStatus(IMessageModel):
     error_code: int | None = Field(None, alias="ec")
     error_message: str | None = Field(None, alias="em")
+    error_description: str | None = Field(None, alias="ed")
     authentication_action: str | None = Field(None, alias="au")
 
 

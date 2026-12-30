@@ -5,7 +5,7 @@ import ssl
 
 import httpx
 
-from async_imessage.models import GrandSlamEnvelope
+from async_imessage.models import GrandSlamEnvelope, GrandSlamStatus
 
 
 def load_apple_roots() -> str:
@@ -66,13 +66,21 @@ class RequestSender:
             request = self.strip_request(response.request)
             httpx.Response(response.status_code, request=request).raise_for_status()
 
+    def format_grand_slam_status(self, status: GrandSlamStatus) -> str:
+        parts = [str(status.error_code)]
+        if status.error_message:
+            parts.append(status.error_message)
+        if status.authentication_action:
+            parts.append(f"[au={status.authentication_action}]")
+        if status.error_description and status.error_description != status.error_message:
+            parts.append(f"({status.error_description})")
+        return " ".join(parts)
+
     def read_grand_slam_response(self, response: httpx.Response) -> dict[str, object]:
         self.raise_for_status(response)
         envelope = GrandSlamEnvelope.model_validate(plistlib.loads(response.content))
         if envelope.status is not None and envelope.status.error_code not in (None, 0):
-            raise RuntimeError(
-                f"GrandSlam rejected request: {envelope.status.error_code} {envelope.status.error_message}"
-            )
+            raise RuntimeError(f"GrandSlam rejected request: {self.format_grand_slam_status(envelope.status)}")
         return envelope.response
 
     def strip_request(self, request: httpx.Request) -> httpx.Request:

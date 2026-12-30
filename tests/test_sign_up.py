@@ -208,6 +208,20 @@ class SignUpTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(RuntimeError, "429"):
                     await run_sign_up(AppleWebsite(recording, apple=apple), signer=create_signer(Path(directory)))
 
+    async def test_grand_slam_error_surfaces_auth_action_and_description(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            recording = load_recording()
+            status = {"ec": -22410, "em": "try again", "au": "trustedDeviceSecondaryAuth", "ed": "rate limited"}
+            body = base64.b64encode(plistlib.dumps({"Response": {"Status": status}}))
+            recording.answers[3] = Answer(path=recording.answers[3].path, status=200, headers={}, body=body)
+            async with StandInApple() as apple:
+                with self.assertRaises(RuntimeError) as caught:
+                    await run_sign_up(AppleWebsite(recording, apple=apple), signer=create_signer(Path(directory)))
+            message = str(caught.exception)
+            self.assertIn("-22410", message)
+            self.assertIn("[au=trustedDeviceSecondaryAuth]", message)
+            self.assertIn("(rate limited)", message)
+
     async def test_error_from_apple_holds_no_sign_in_details(self) -> None:
         for endpoint in ("lookup", "GsService2", "loginDelegates", "getBag", "authenticate", "register"):
             with self.subTest(endpoint=endpoint), tempfile.TemporaryDirectory() as directory:

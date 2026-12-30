@@ -4,12 +4,10 @@ from async_imessage.models import GrandSlamStatus, IMessageModel
 from async_imessage.sign_in.enums import SRPPasswordProtocol
 
 
-class TwoFactorStatusReply(IMessageModel):
+class TwoFactorStatusReply(GrandSlamStatus):
     status: GrandSlamStatus | None = Field(
         None, validation_alias=AliasChoices(AliasPath("Response", "Status"), "Status")
     )
-    error_code: int | None = Field(None, alias="ec")
-    error_message: str | None = Field(None, alias="em")
 
 
 class InitResponse(IMessageModel):
